@@ -111,6 +111,7 @@
   .topbtns{display:flex;gap:8px;margin-top:10px;}
   .topbtns .btn{font-family:'Inter';}
   .res.sub .k,.res.sub .v{color:var(--ink-soft);font-weight:400;}
+  .res .nota{display:block;font-size:10px;color:var(--ink-mute);margin-top:2px;}
   .res.tot{border-top:1px solid var(--rule-strong);border-bottom:none;}
   .res.tot .k{font-weight:600;color:var(--ink);} .res.tot .v{color:var(--gold-deep);font-weight:600;}
   .gsbox{display:flex;align-items:center;gap:6px;}
@@ -216,7 +217,7 @@
           <table class="parc" id="tblDesc"><tbody></tbody></table>
           <button class="btn noprint" onclick="addDesconto()" style="margin-top:6px">+ desconto</button>
           <button class="btn noprint" onclick="addDesconto('IR fonte — retenção art. 27 Lei 10.833/03 [a validar]', 3, 'pct')" style="margin-top:6px">+ IR fonte 3%</button>
-          <div style="font-size:10px;color:var(--ink-soft);margin-top:5px;">Crédito remuneratório pode ter contribuição previdenciária / IR — registre os valores do Ofício Requisitório.</div>
+          <div style="font-size:10px;color:var(--ink-soft);margin-top:5px;">Informe cada valor em <b>R$ de hoje</b>, na mesma data do Valor atualizado: o simulador o corrige junto com o crédito até o pagamento. Valor que está na data-base do ofício precisa ser atualizado antes. Crédito remuneratório pode ter contribuição previdenciária / IR.</div>
         </div>
       </div>
 
@@ -259,7 +260,8 @@
         <div class="res sub hide" id="dRowResid"><span class="k" id="dResidK">(−) Resíduo (não recebido)</span><span class="v" id="dResid">—</span></div>
         <div class="res tot"><span class="k" id="dFaceCK">(=) Corrigido no pagamento</span><span class="v" id="dFaceC">—</span></div>
         <div class="res sub hide" id="dRowAcordo"><span class="k">(×) % Valor Face<span class="help" title="Haircut do acordo direto: você recebe esse % do valor de face.">i</span></span><span class="v" id="dAcordo">—</span></div>
-        <div class="res sub hide" id="dRowDesc"><span class="k">(−) Descontos / Contribuições<span class="help" title="Retenções do Ofício Requisitório (previdenciária/IR), proporção fixa do crédito — corrigidas ao pagamento.">i</span></span><span class="v" id="dDesc">—</span></div>
+        <div id="dDescLinhas"></div>
+        <div class="res sub hide" id="dRowDesc"><span class="k">Soma dos descontos acima<span class="help" title="Soma das linhas de desconto, já deduzidas uma a uma. Cada desconto é informado em R$ de hoje e anda junto com o crédito: cresce na mesma proporção até o pagamento.">i</span><span class="nota" id="dDescNota"></span></span><span class="v" id="dDesc">—</span></div>
         <div class="res sub hide" id="dRowHon"><span class="k" id="dHonK">(−) Honorário embutido</span><span class="v" id="dHon">—</span></div>
         <div class="res sub hide" id="dRowEo"><span class="k">(−) Earn-out pago</span><span class="v" id="dEo">—</span></div>
         <div class="res tot"><span class="k">(=) Recebido líquido</span><span class="v" id="dRecLiq">—</span></div>
@@ -721,6 +723,14 @@ function price(inp, snap, ferSet){
   // resultado = recebidoLiquido - preco = Σ fluxos (MOIC = 1 + resultado/preco).
   const _recebido = recebidoBrutoBullet;                     // faceCorrigido x fatorAcordo
   const _descDed = _recebido * (1 - liquidoFator);           // descontos corrigidos (sobre o recebido)
+  // abertura por rubrica: cada desconto em R$ de hoje (na face) e o mesmo valor no pagamento. O fator
+  // é um só para todas as linhas, então a soma das linhas é, por construção, o total da cascata.
+  const _descFator = totalDescontos > 0 ? _descDed / totalDescontos : 1;
+  const _descItens = descontos.filter(d => d && d.valor > 0).map(d => {
+    const ehPct = (d.tipo || "brl") === "pct";
+    const hoje = ehPct ? d.valor / 100 * face : d.valor;
+    return { rotulo: d.rotulo || "Desconto", pct: ehPct ? d.valor : null, hoje, pagamento: hoje * _descFator };
+  });
   const _honDed = (honModo === "embutido") ? (_recebido - _descDed) * honPct : 0;
   const _recLiq = _recebido * honFator * liquidoFator - earnoutPago;
   const creditoCorrigidoFinal = face + accJur;                 // crédito corrigido até o último recebimento
@@ -741,7 +751,7 @@ function price(inp, snap, ferSet){
     face: face, correcao: accJurPago, faceCorrigido: recebidoBrutoTotal,
     residuo: residuo,                                          // 0 no à vista e quando as fatias somam 100%
     temAcordo: !!inp.temAcordo, acordoFator: fatorAc, recebidoAposAcordo: _recebido,
-    descontos: _descDed,
+    descontos: _descDed, descontosHoje: totalDescontos, descontosFator: _descFator, descontosItens: _descItens,
     honModo: honModo, honPct: honPct, honorario: _honDed, honorarioInfo: honPct * _recebido,
     earnout: earnoutPago,
     recebidoLiquido: _recLiq, preco: precoPago, resultado: _recLiq - precoPago,
@@ -1106,6 +1116,30 @@ function updateIpcaImpl(inp){
   const probe = PrecatEngine.price(probeInp, SNAP, FER);
   $('ipcaVal').value=(probe.ipcaImplicito*100).toFixed(2);
 }
+// descontos no resumo: uma linha por rubrica, com o valor de hoje e o fator que o leva ao pagamento.
+// O rótulo vem do usuário (e do link), por isso entra por textContent.
+function renderDescLinhas(d){
+  const box=$('dDescLinhas'); box.textContent='';
+  const itens=(d && d.descontos>0) ? d.descontosItens : [];
+  $('dRowDesc').classList.toggle('hide', itens.length<2);   // com uma rubrica só, a soma repetiria a linha
+  if(!itens.length) return;
+  const fator='× '+d.descontosFator.toLocaleString('pt-BR',{minimumFractionDigits:4,maximumFractionDigits:4})+' até o pagamento';
+  // centavos: a sobra do arredondamento vai para a maior linha, para a soma exibida bater com o total
+  const cent=itens.map(i=>Math.round(i.pagamento*100));
+  const maior=cent.indexOf(Math.max(...cent));
+  cent[maior]+=Math.round(d.descontos*100)-cent.reduce((s,c)=>s+c,0);
+  itens.forEach((it,i)=>{
+    const row=document.createElement('div'); row.className='res sub';
+    const k=document.createElement('span'); k.className='k'; k.textContent='(−) '+it.rotulo;
+    const nota=document.createElement('span'); nota.className='nota';
+    nota.textContent=(it.pct!=null ? it.pct.toLocaleString('pt-BR')+'% do crédito: ' : '')+fmtBRL(it.hoje)+' hoje '+fator;
+    k.appendChild(nota);
+    const v=document.createElement('span'); v.className='v'; v.textContent='− '+fmtBRL(cent[i]/100);
+    row.append(k,v); box.appendChild(row);
+  });
+  $('dDescNota').textContent=fmtBRL(d.descontosHoje)+' hoje '+fator;
+  $('dDesc').textContent=fmtBRL(d.descontos);
+}
 function recalc(){
   const inp=readInputs();
   // conectores "+" (somem quando índice = Pré) — sempre atualizam
@@ -1122,7 +1156,8 @@ function recalc(){
     ['rTir','rCorr','rPre','rPreco','rDes','rMoic','rData','rEoZera','dFace','dCorr','dFaceC','dAcordo','dDesc','dHon','dEo','dResid','dRecLiq','dPreco','dResultado','dHonInfo'].forEach(id=>$(id).textContent='—');
     if(!EHPREC) $('reqOut').value='—';   // Valor requisitado (auto) só existe no modo DC
     $('rowEoZera').classList.add('hide');
-    ['dRowAcordo','dRowDesc','dRowHon','dRowHonInfo','dRowEo','dRowResid','rowTirBruta'].forEach(id=>$(id).classList.add('hide'));
+    renderDescLinhas(null);
+    ['dRowAcordo','dRowHon','dRowHonInfo','dRowEo','dRowResid','rowTirBruta'].forEach(id=>$(id).classList.add('hide'));
     $('tirHonTag').classList.add('hide'); $('tirDescTag').classList.add('hide');
     updateIpcaImpl(inp);   // IPCA implícito ainda aparece (depende só da curva+prazo), não força 0
     $('tblSensX').querySelector('thead').innerHTML=''; ['tblSensX','tblSensEo'].forEach(id=>$(id).querySelector('tbody').innerHTML='');
@@ -1154,11 +1189,9 @@ function recalc(){
   $('dFaceC').textContent=fmtBRL(d.faceCorrigido);
   $('dRowAcordo').classList.toggle('hide', !d.temAcordo);
   $('dAcordo').textContent='× '+(d.acordoFator*100).toFixed(0)+'%';
-  // descontos (corrigidos ao pagamento) como linha do DRE
-  const temDesc=d.descontos>0;
-  $('dRowDesc').classList.toggle('hide', !temDesc);
-  $('tirDescTag').classList.toggle('hide', !temDesc);
-  if(temDesc) $('dDesc').textContent='− '+fmtBRL(d.descontos);
+  // descontos (corrigidos ao pagamento): uma linha do DRE por rubrica
+  renderDescLinhas(d);
+  $('tirDescTag').classList.toggle('hide', !(d.descontos>0));
   // honorário: embutido = dedução na cascata; adicionado (por fora) = linha informativa (não reduz)
   const temHon=d.honPct>0, embut=(d.honModo==='embutido');
   const pctTxt=(d.honPct*100).toFixed(2).replace('.',',')+'%';
